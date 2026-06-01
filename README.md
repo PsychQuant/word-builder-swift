@@ -1,91 +1,92 @@
 # WordBuilderSwift
 
-A fluent Swift API for generating `.docx` files — **1:1 mirror of [docx.js](https://github.com/dolanmiu/docx) 9.6.x**.
+A lens-model authoring surface for `.docx` documents, wrapping `OOXMLSwift.WordDocument` and the foundation `Edit` algebra.
 
-If you know how to write Word documents with `docx.js` in Node.js, you can write them in Swift with essentially the same code shape.
+`LensDocument` is a value-type handle over a parsed Word document; authoring happens by `apply`ing `Edit` values from the foundation runtime (`OOXMLEdit` / `WordEdit`) and `emit`ting the result back to disk.
 
-## Status
-
-**Phase 1** (this release) covers the minimum API to render a single-section document of paragraphs and tables:
-
-- `Document`, `Section`, `Paragraph`, `TextRun`, `Run`
-- `Table`, `TableRow`, `TableCell`
-- `Packer.toData(_:)`, `Packer.toFile(_:url:)`, `Packer.toBase64String(_:)`
-- `HeadingLevel`, `AlignmentType`
-
-Phase 2+ will add headers/footers, numbering, hyperlinks, bookmarks, footnotes, images, checkboxes, textboxes, TOC, core properties, and global styles.
-
-## Version policy
-
-The package version **mirrors the minor number of `docx.js`**:
-
-| `word-builder-swift` | `docx.js` | Notes |
-|---|---|---|
-| `0.9.x` | `9.6.x` | Phase 1 initial release |
-| `0.10.x` | `9.7.x` | When `docx.js` bumps its minor number |
-
-The patch number is independent (our own bugfixes don't correspond to `docx.js` releases).
-
-## Example
+## Quick example
 
 ```swift
-import WordBuilderSwift
+import Foundation
+import WordBuilderSwift  // single import — re-exports OOXMLSwift
 
-let document = Document(sections: [
-    Section(children: [
-        Paragraph(heading: .heading1, children: [TextRun("Q1 Report")]),
-        Paragraph(children: [
-            TextRun("Revenue grew "),
-            TextRun(text: "15%", bold: true),
-            TextRun("."),
-        ]),
-    ]),
-])
+// Seed a document via the re-exported OOXMLSwift API, then round-trip
+// it into a LensDocument so its content has addressable IDs.
+var seed = WordDocument()
+seed.appendParagraph(Paragraph(text: "Hello, World!"))
 
-try Packer.toFile(document, url: URL(fileURLWithPath: "report.docx"))
+let tempURL = FileManager.default.temporaryDirectory
+    .appendingPathComponent("seed-\(UUID().uuidString).docx")
+try DocxWriter.writeData(seed).write(to: tempURL)
+let doc = try LensDocument(reading: tempURL)
+try FileManager.default.removeItem(at: tempURL)
+
+// Emit the final .docx (apply chains documented in examples/).
+try doc.emit(to: URL(fileURLWithPath: "out.docx"))
 ```
 
-For comparison, the equivalent `docx.js`:
+See `examples/01-hello-world.swift` through `examples/05-aligned-paragraphs.swift` for the lens-model authoring patterns.
 
-```typescript
-import { Document, Packer, Paragraph, TextRun, HeadingLevel } from "docx";
+## Migration from 0.9.0
 
-const doc = new Document({
-  sections: [{
-    children: [
-      new Paragraph({ heading: HeadingLevel.HEADING_1, children: [new TextRun("Q1 Report")] }),
-      new Paragraph({ children: [
-        new TextRun("Revenue grew "),
-        new TextRun({ text: "15%", bold: true }),
-        new TextRun("."),
-      ]}),
-    ],
-  }],
-});
+v1.0.0 is a **clean break** — no coexistence cycle. The struct-serialization API (`Document`, `Section`, `Packer`, etc.) is removed wholesale.
 
-const buffer = await Packer.toBuffer(doc);
-fs.writeFileSync("report.docx", buffer);
-```
+| v0.9.0 (removed)                                                | v1.0.0 (replacement)                                                                                     |
+|-----------------------------------------------------------------|----------------------------------------------------------------------------------------------------------|
+| `Document(sections:) → Packer.toFile(doc, url:)`                | Seed via `WordDocument.appendParagraph(...)`, then `try LensDocument(reading: tempURL).emit(to: url)`    |
+| `Paragraph(heading: .heading1, children: [TextRun("X")])`       | `Paragraph(text: "X")` with `properties.style = "Heading1"` (or `OOXMLEdit.setParagraphStyle` on a ref)  |
+| `TextRun(text: "X", bold: true)` inside a Paragraph             | `WordEdit.applyBold(range: WordRange(...))` applied to an existing run                                   |
 
-## ⚠️ Import constraint
+Scout confirmed zero downstream callers of word-builder-swift 0.9.0 across `packages/`, `mcp/`, and `Sources/` at migration time — the clean break carries no migration debt for current consumers. See macdoc#99 ADR-008 and openspec change `word-builder-swift-lens-migration` for the full migration record.
 
-`WordBuilderSwift` and `OOXMLSwift` **both define** types named `Paragraph`, `Run`, `Table`, `TableRow`, `TableCell`. In any file that uses both, you must module-qualify (e.g. `OOXMLSwift.Paragraph`). For most users, picking one or the other is enough:
+## Architecture
 
-- **`WordBuilderSwift`** — if you want a fluent API to *author* new `.docx` files.
-- **`OOXMLSwift`** — if you want the low-level model for *parsing* existing `.docx` files or writing converters.
+`WordBuilderSwift` is a thin wrapper module over `OOXMLSwift`. Specifically:
+
+- `WordBuilderSwift.swift` is `@_exported import OOXMLSwift` — a single `import WordBuilderSwift` surfaces `Edit`, `OOXMLEdit`, `WordEdit`, `EditError`, `WordRange`, `ParagraphRef`, plus `WordDocument`, `Paragraph`, `DocxReader`, `DocxWriter`, etc.
+- `LensDocument` wraps `OOXMLSwift.WordDocument` (private `inner` field) and exposes a five-method surface:
+  - `init()` — empty document
+  - `init(reading url: URL) throws` — parse an existing `.docx` with `wireTreeBackedViews: true` so Edits can address content by `ElementID`
+  - `apply(_ edit: any Edit) throws -> LensDocument` — fold one Edit, return a new value
+  - `apply<S: Sequence>(_ edits: S) throws -> LensDocument` — fold a sequence, returning the final state
+  - `emit(to url: URL) throws` — serialize via `DocxWriter.writeData`
+- No `WordBuilderEdit` protocol exists — the foundation's `Edit` is the single source of truth (Decision 3 in the migration design).
+- No other public methods (`bold(range:)`, builder-syntax conveniences, etc.) are added in v1.0.0 — authoring composes from the foundation's Edit cases.
+
+### v1.0.0 addressing gap (Phase 2c-pending)
+
+Most `Edit` cases require an `ElementID` anchor (e.g., the paragraph after which to insert). v1.0.0 deliberately hides `LensDocument`'s `inner: WordDocument` field, so there is no public way to **extract** a fresh `ParagraphRef` from a freshly-read `LensDocument`. The examples document the intended call shape with placeholder refs wrapped in `try?`; a future Phase will land a `LensDocument`-side address-query API.
+
+Edits that ship runtime-functional today (per macdoc#105 + macdoc#110 Phase 2c):
+
+- `OOXMLEdit.setBold`, `setItalic`, `setUnderline` (lowered targets of `WordEdit.applyBold` / `applyItalic` / `applyUnderline`)
+- `OOXMLEdit.setParagraphStyle`
+- `OOXMLEdit.insertParagraph(after:)` / `removeParagraph`
+- `OOXMLEdit.applyLink` (lowered target of `WordEdit.wrapWithHyperlink`)
+
+Table-mutation Edits (`insertTable`, `setCellText`, etc.) are tracked as **ooxml-swift#71** Phase 2c follow-up; example 03 documents the call shape with `try?` so it compiles without a runtime failure.
 
 ## Installation
 
 Add to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/PsychQuant/word-builder-swift.git", from: "0.9.0")
+.package(url: "https://github.com/PsychQuant/word-builder-swift.git", from: "1.0.0")
 ```
+
+Then declare the dependency on a target:
+
+```swift
+.target(
+    name: "MyApp",
+    dependencies: [
+        .product(name: "WordBuilderSwift", package: "word-builder-swift"),
+    ]
+)
+```
+
+`WordBuilderSwift` itself tracks `ooxml-swift` `main` (not a pinned tag) so it always picks up the latest Edit-algebra runtime + Reducer cases. Consumers don't see this — only the `WordBuilderSwift` API contract.
 
 ## License
 
 MIT. See [`LICENSE`](./LICENSE).
-
-## Acknowledgements
-
-The public API shape is modelled directly on [`docx.js`](https://github.com/dolanmiu/docx) by Dolan Miu and contributors (MIT). No source code is copied — only the API naming and option structure is mirrored so users familiar with `docx.js` can translate code to Swift. The `docx.js` source tree under `reference/docx-js/` in the `macdoc` repo is used as a read-only API reference.
