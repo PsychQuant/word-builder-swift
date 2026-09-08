@@ -11,11 +11,17 @@ let package = Package(
         .library(name: "WordBuilderSwift", targets: ["WordBuilderSwift"])
     ],
     dependencies: [
-        // Branch-track main so word-builder-swift always picks up the
-        // latest Edit-algebra runtime + Phase 2c reducer work shipped to
-        // ooxml-swift. Branch dependency preserves deploy-via-download
-        // semantics (no local path) per the spectra-apply session 2026-06-01.
-        .package(url: "https://github.com/PsychQuant/ooxml-swift.git", branch: "main"),
+        // A released package must not branch-track. `branch:` records a
+        // revision that `swift build` never advances, and being unversioned it
+        // overrides every version range in the graph — so it freezes the
+        // consumer instead of tracking anything. Measured (macdoc#184): this
+        // one declaration resolved to TWO different stale revisions at once —
+        // macdoc pinned 3307d431 (v3.2.0) while this package's own resolve sat
+        // at 6d6a2384 (v3.0.0), both while claiming to track main. It was also
+        // baked into the published v1.0.0 tag, making every external consumer's
+        // build non-reproducible. A version range keeps the download semantics
+        // and picks up 3.7.0 without another declaration change.
+        .package(url: "https://github.com/PsychQuant/ooxml-swift.git", from: "3.6.0"),
     ],
     targets: [
         .target(
