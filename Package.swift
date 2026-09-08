@@ -21,7 +21,7 @@ let package = Package(
         // baked into the published v1.0.0 tag, making every external consumer's
         // build non-reproducible. A version range keeps the download semantics
         // and picks up 3.7.0 without another declaration change.
-        .package(url: "https://github.com/PsychQuant/ooxml-swift.git", from: "3.6.0"),
+        .package(url: "https://github.com/PsychQuant/ooxml-swift.git", from: "3.7.0"),
     ],
     targets: [
         .target(
